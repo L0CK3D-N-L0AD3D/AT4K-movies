@@ -9,49 +9,37 @@ MDBLIST_JSON_URL = "https://mdblist.com/lists/sood.dev.007/top-90-movies/json"
 
 raw_data = requests.get(MDBLIST_JSON_URL, timeout=20).json()
 if isinstance(raw_data, list):
-    items = raw_data[:25]
+    items = raw_data[:30]
 elif isinstance(raw_data, dict):
-    items = next((v for v in raw_data.values() if isinstance(v, list)), [])[:25]
+    items = next((v for v in raw_data.values() if isinstance(v, list)), [])[:30]
 else:
     items = []
 
+if items and isinstance(items[0], dict):
+    print("Sample list entry:", str(items[0])[:300])
+
 rss = ET.Element("rss", version="2.0", **{"xmlns:media": "http://search.yahoo.com/mrss/"})
 channel = ET.SubElement(rss, "channel")
-ET.SubElement(channel, "title").text = "Top 90%+ Movies (RT Critics & Audience)"
+ET.SubElement(channel, "title").text = "Top 90%+ Movies (RT & IMDb)"
 ET.SubElement(channel, "link").text = "https://mdblist.com/lists/sood.dev.007/top-90-movies"
-ET.SubElement(channel, "description").text = "Top 90%+ rated movies with RT Critics, RT Audience, and posters"
+ET.SubElement(channel, "description").text = "Top 90%+ rated movies with Rotten Tomatoes, IMDb ratings, and posters"
 
 
-def parse_rt(val):
-    if val is None or val == "":
+def clean_val(val):
+    if val is None:
         return None
     s = str(val).strip()
-    if s.upper() in ("N/A", "NONE", "NULL"):
+    if s == "" or s.upper() in ("N/A", "NONE", "NULL"):
         return None
-    return s if s.endswith("%") else f"{s}%"
+    return s
 
 
 for idx, entry in enumerate(items):
-    imdb_id = entry.get("imdb_id") or entry.get("imdbid")
+    if not isinstance(entry, dict):
+        continue
+    imdb_id = clean_val(entry.get("imdb_id") or entry.get("imdbid"))
     if not imdb_id:
         continue
-
-    mdb = {}
-    if MDBLIST_KEY:
-        try:
-            r = requests.get(
-                "https://api.mdblist.com/",
-                params={"apikey": MDBLIST_KEY, "i": imdb_id},
-                timeout=15,
-            )
-            if idx < 3:
-                print(f"[{idx}] MDB {imdb_id} ({r.status_code}): {r.text[:200]}")
-            if r.ok:
-                data = r.json()
-                if isinstance(data, dict):
-                    mdb = data
-        except Exception as e:
-            print(f"[{idx}] MDB {imdb_id} EXC: {e}")
 
     omdb = {}
     if OMDB_KEY:
@@ -61,74 +49,42 @@ for idx, entry in enumerate(items):
                 params={"i": imdb_id, "apikey": OMDB_KEY, "plot": "short"},
                 timeout=15,
             )
-            if o.ok:
-                odata = o.json()
-                if isinstance(odata, dict):
-                    omdb = odata
+            if o.ok and isinstance(o.json(), dict):
+                omdb = o.json()
         except Exception as e:
             print(f"[{idx}] OMDB {imdb_id} EXC: {e}")
 
-    rt_critic = None
-    rt_audience = None
-    imdb_score = None
-
-    ratings = mdb.get("ratings")
-    if isinstance(ratings, list):
-        for r_item in ratings:
-            if not isinstance(r_item, dict):
-                continue
-            source = str(r_item.get("source") or r_item.get("name") or "").lower()
-            val = r_item.get("value")
-            if val is None:
-                continue
-            if ("tomato" in source or source == "rt") and not rt_critic:
-                rt_critic = parse_rt(val)
-            elif ("popcorn" in source or "audience" in source) and not rt_audience:
-                rt_audience = parse_rt(val)
-            elif source == "imdb" and not imdb_score:
-                imdb_score = str(val)
-
-    if not rt_critic:
-        for k in ("tomatoes", "tomatoes_score", "rt_critic", "critic_score"):
-            if mdb.get(k) is not None:
-                rt_critic = parse_rt(mdb.get(k))
-                if rt_critic:
-                    break
-
-    if not rt_audience:
-        for k in ("popcorn", "popcorn_score", "rt_audience", "audience_score"):
-            if mdb.get(k) is not None:
-                rt_audience = parse_rt(mdb.get(k))
-                if rt_audience:
-                    break
-
-    if not rt_critic and isinstance(omdb.get("Ratings"), list):
-        for r_omdb in omdb["Ratings"]:
-            if isinstance(r_omdb, dict) and "rotten tomatoes" in str(r_omdb.get("Source", "")).lower():
-                rt_critic = parse_rt(r_omdb.get("Value"))
+    rt_score = None
+    if isinstance(omdb.get("Ratings"), list):
+        for r_item in omdb["Ratings"]:
+            if isinstance(r_item, dict) and "rotten tomatoes" in str(r_item.get("Source", "")).lower():
+                rt_score = clean_val(r_item.get("Value"))
                 break
 
-    rt_critic_final = rt_critic or "N/A"
-    if not imdb_score:
-        raw_imdb = omdb.get("imdbRating") or mdb.get("imdbrating") or mdb.get("score")
-        imdb_score = str(raw_imdb) if raw_imdb not in (None, "", "N/A") else "N/A"
+    if not rt_score:
+        for k in ("tomatoes", "tomato_meter", "rt_score", "rating"):
+            rt_score = clean_val(entry.get(k))
+            if rt_score:
+                if not rt_score.endswith("%"):
+                    rt_score = f"{rt_score}%"
+                break
 
-    title = omdb.get("Title") or mdb.get("title") or entry.get("title") or "Untitled"
-    year = omdb.get("Year") or mdb.get("year") or entry.get("release_year", "")
-    poster = (
-        omdb.get("Poster")
-        if omdb.get("Poster") not in (None, "", "N/A")
-        else (mdb.get("poster") or mdb.get("poster_url"))
+    rt_display = rt_score or "N/A"
+    imdb_display = (
+        clean_val(omdb.get("imdbRating"))
+        or clean_val(entry.get("imdb_rating") or entry.get("imdbrating") or entry.get("score"))
+        or "N/A"
     )
 
-    parts = [f"🍅 {rt_critic_final}"]
-    if rt_audience:
-        parts.append(f"🍿 {rt_audience}")
-    parts.append(f"⭐ {imdb_score}")
+    title = clean_val(omdb.get("Title")) or clean_val(entry.get("title")) or "Untitled"
+    year = clean_val(omdb.get("Year")) or clean_val(entry.get("release_year") or entry.get("year")) or ""
+    poster = clean_val(omdb.get("Poster")) or clean_val(entry.get("poster"))
+    plot = clean_val(omdb.get("Plot")) or clean_val(entry.get("description")) or ""
 
+    year_part = f" ({year})" if year else ""
     item = ET.SubElement(channel, "item")
-    ET.SubElement(item, "title").text = f"{title} ({year}) • {' | '.join(parts)}"
-    ET.SubElement(item, "description").text = omdb.get("Plot") or mdb.get("description") or ""
+    ET.SubElement(item, "title").text = f"{title}{year_part} • 🍅 {rt_display} | ⭐ {imdb_display}"
+    ET.SubElement(item, "description").text = plot
     ET.SubElement(item, "link").text = f"https://www.imdb.com/title/{imdb_id}/"
     ET.SubElement(item, "guid", isPermaLink="false").text = imdb_id
     ET.SubElement(item, "pubDate").text = datetime.now(timezone.utc).strftime(
