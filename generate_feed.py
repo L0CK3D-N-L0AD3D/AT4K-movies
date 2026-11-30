@@ -21,6 +21,16 @@ ET.SubElement(channel, "title").text = "Top 90%+ Movies (RT Critics & Audience)"
 ET.SubElement(channel, "link").text = "https://mdblist.com/lists/sood.dev.007/top-90-movies"
 ET.SubElement(channel, "description").text = "Top 90%+ rated movies with RT Critics, RT Audience, and posters"
 
+
+def parse_rt(val):
+    if val is None or val == "":
+        return None
+    s = str(val).strip()
+    if s.upper() in ("N/A", "NONE", "NULL"):
+        return None
+    return s if s.endswith("%") else f"{s}%"
+
+
 for idx, entry in enumerate(items):
     imdb_id = entry.get("imdb_id") or entry.get("imdbid")
     if not imdb_id:
@@ -28,61 +38,95 @@ for idx, entry in enumerate(items):
 
     mdb = {}
     if MDBLIST_KEY:
-        r = requests.get(
-            f"https://api.mdblist.com/imdb/{imdb_id}",
-            params={"apikey": MDBLIST_KEY},
-            timeout=15,
-        )
-        if idx < 2:
-            print(f"MDB {imdb_id} [{r.status_code}]: {r.text[:250]}")
-        if r.ok:
-            mdb = r.json() if isinstance(r.json(), dict) else {}
+        try:
+            r = requests.get(
+                f"https://api.mdblist.com/imdb/{imdb_id}",
+                params={"apikey": MDBLIST_KEY},
+                timeout=15,
+            )
+            if idx < 5:
+                print(f"[{idx}] MDB {imdb_id} ({r.status_code}): {r.text[:300]}")
+            if r.ok:
+                data = r.json()
+                if isinstance(data, dict):
+                    mdb = data
+        except Exception as e:
+            print(f"[{idx}] MDB {imdb_id} EXC: {e}")
 
     omdb = {}
     if OMDB_KEY:
-        o = requests.get(
-            "https://www.omdbapi.com/",
-            params={"i": imdb_id, "apikey": OMDB_KEY, "plot": "short"},
-            timeout=15,
-        )
-        if idx < 2:
-            print(f"OMDb {imdb_id} [{o.status_code}]: {o.text[:250]}")
-        if o.ok:
-            omdb = o.json() if isinstance(o.json(), dict) else {}
+        try:
+            o = requests.get(
+                "https://www.omdbapi.com/",
+                params={"i": imdb_id, "apikey": OMDB_KEY, "plot": "short"},
+                timeout=15,
+            )
+            if idx < 5:
+                print(f"[{idx}] OMDB {imdb_id} ({o.status_code}): {o.text[:300]}")
+            if o.ok:
+                odata = o.json()
+                if isinstance(odata, dict):
+                    omdb = odata
+        except Exception as e:
+            print(f"[{idx}] OMDB {imdb_id} EXC: {e}")
 
     rt_critic = None
     rt_audience = None
     imdb_score = None
 
-    for item_r in (mdb.get("ratings") or []):
-        if not isinstance(item_r, dict):
-            continue
-        src = str(item_r.get("source") or item_r.get("name") or "").lower()
-        val = item_r.get("value")
-        if val is None:
-            continue
-        if "tomato" in src and not rt_critic:
-            rt_critic = f"{val}%" if "%" not in str(val) else str(val)
-        elif ("popcorn" in src or "audience" in src) and not rt_audience:
-            rt_audience = f"{val}%" if "%" not in str(val) else str(val)
-        elif src == "imdb" and not imdb_score:
-            imdb_score = str(val)
+    # Check ratings array from MDBList
+    ratings = mdb.get("ratings")
+    if isinstance(ratings, list):
+        for r_item in ratings:
+            if not isinstance(r_item, dict):
+                continue
+            source = str(r_item.get("source") or r_item.get("name") or "").lower()
+            val = r_item.get("value")
+            if val is None:
+                continue
+            if ("tomato" in source or "rt" == source) and not rt_critic:
+                rt_critic = parse_rt(val)
+            elif ("popcorn" in source or "audience" in source) and not rt_audience:
+                rt_audience = parse_rt(val)
+            elif source == "imdb" and not imdb_score:
+                imdb_score = str(val)
 
+    # Check top-level fields if MDBList returns flat keys
     if not rt_critic:
-        for r_omdb in (omdb.get("Ratings") or []):
-            if isinstance(r_omdb, dict) and r_omdb.get("Source") == "Rotten Tomatoes":
-                rt_critic = r_omdb.get("Value")
+        for k in ("tomatoes", "tomatoes_score", "rt_critic", "critic_score"):
+            if mdb.get(k) is not None:
+                rt_critic = parse_rt(mdb.get(k))
+                if rt_critic:
+                    break
+
+    if not rt_audience:
+        for k in ("popcorn", "popcorn_score", "rt_audience", "audience_score"):
+            if mdb.get(k) is not None:
+                rt_audience = parse_rt(mdb.get(k))
+                if rt_audience:
+                    break
+
+    # Fallback to OMDb Ratings list
+    if not rt_critic and isinstance(omdb.get("Ratings"), list):
+        for r_omdb in omdb["Ratings"]:
+            if isinstance(r_omdb, dict) and "rotten tomatoes" in str(r_omdb.get("Source", "")).lower():
+                rt_critic = parse_rt(r_omdb.get("Value"))
                 break
 
-    rt_critic_text = rt_critic or "N/A"
+    rt_critic_final = rt_critic or "N/A"
     if not imdb_score:
-        imdb_score = omdb.get("imdbRating") if omdb.get("imdbRating") not in (None, "", "N/A") else "N/A"
+        raw_imdb = omdb.get("imdbRating") or mdb.get("imdbrating") or mdb.get("score")
+        imdb_score = str(raw_imdb) if raw_imdb not in (None, "", "N/A") else "N/A"
 
     title = omdb.get("Title") or mdb.get("title") or entry.get("title") or "Untitled"
     year = omdb.get("Year") or mdb.get("year") or entry.get("release_year", "")
-    poster = omdb.get("Poster") if omdb.get("Poster") not in (None, "", "N/A") else mdb.get("poster")
+    poster = (
+        omdb.get("Poster")
+        if omdb.get("Poster") not in (None, "", "N/A")
+        else (mdb.get("poster") or mdb.get("poster_url"))
+    )
 
-    parts = [f"🍅 {rt_critic_text}"]
+    parts = [f"🍅 {rt_critic_final}"]
     if rt_audience:
         parts.append(f"🍿 {rt_audience}")
     parts.append(f"⭐ {imdb_score}")
@@ -102,3 +146,4 @@ for idx, entry in enumerate(items):
 tree = ET.ElementTree(rss)
 ET.indent(tree, space="  ")
 tree.write("feed.xml", encoding="utf-8", xml_declaration=True)
+print("Wrote feed.xml")
