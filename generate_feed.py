@@ -40,12 +40,12 @@ for idx, entry in enumerate(items):
     if MDBLIST_KEY:
         try:
             r = requests.get(
-                f"https://api.mdblist.com/imdb/{imdb_id}",
-                params={"apikey": MDBLIST_KEY},
+                "https://api.mdblist.com/",
+                params={"apikey": MDBLIST_KEY, "i": imdb_id},
                 timeout=15,
             )
-            if idx < 5:
-                print(f"[{idx}] MDB {imdb_id} ({r.status_code}): {r.text[:300]}")
+            if idx < 3:
+                print(f"[{idx}] MDB {imdb_id} ({r.status_code}): {r.text[:200]}")
             if r.ok:
                 data = r.json()
                 if isinstance(data, dict):
@@ -61,8 +61,6 @@ for idx, entry in enumerate(items):
                 params={"i": imdb_id, "apikey": OMDB_KEY, "plot": "short"},
                 timeout=15,
             )
-            if idx < 5:
-                print(f"[{idx}] OMDB {imdb_id} ({o.status_code}): {o.text[:300]}")
             if o.ok:
                 odata = o.json()
                 if isinstance(odata, dict):
@@ -74,7 +72,6 @@ for idx, entry in enumerate(items):
     rt_audience = None
     imdb_score = None
 
-    # Check ratings array from MDBList
     ratings = mdb.get("ratings")
     if isinstance(ratings, list):
         for r_item in ratings:
@@ -84,14 +81,13 @@ for idx, entry in enumerate(items):
             val = r_item.get("value")
             if val is None:
                 continue
-            if ("tomato" in source or "rt" == source) and not rt_critic:
+            if ("tomato" in source or source == "rt") and not rt_critic:
                 rt_critic = parse_rt(val)
             elif ("popcorn" in source or "audience" in source) and not rt_audience:
                 rt_audience = parse_rt(val)
             elif source == "imdb" and not imdb_score:
                 imdb_score = str(val)
 
-    # Check top-level fields if MDBList returns flat keys
     if not rt_critic:
         for k in ("tomatoes", "tomatoes_score", "rt_critic", "critic_score"):
             if mdb.get(k) is not None:
@@ -106,7 +102,6 @@ for idx, entry in enumerate(items):
                 if rt_audience:
                     break
 
-    # Fallback to OMDb Ratings list
     if not rt_critic and isinstance(omdb.get("Ratings"), list):
         for r_omdb in omdb["Ratings"]:
             if isinstance(r_omdb, dict) and "rotten tomatoes" in str(r_omdb.get("Source", "")).lower():
