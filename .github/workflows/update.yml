@@ -26,6 +26,7 @@ jobs:
       - name: Generate RSS feed
         env:
           OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+          MDBLIST_API_KEY: ${{ secrets.MDBLIST_API_KEY }}
         run: python generate_feed.py
 
       - name: Commit and push updated feed.xml
